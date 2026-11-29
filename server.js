@@ -69,6 +69,7 @@ const cartRoutes          = require('./routes/cart');
 const uploadsRoutes       = require('./routes/uploads');
 const wishlistRoutes      = require('./routes/wishlist');
 const newsletterRoutes    = require('./routes/newsletter');
+const contactRoutes       = require('./routes/contact');
 
 const limiter      = require('./middleware/rateLimit');
 const errorHandler = require('./middleware/error');
@@ -209,6 +210,7 @@ app.use('/api/cart',          cartRoutes);
 app.use('/api/uploads',       uploadsRoutes);
 app.use('/api/wishlist',      wishlistRoutes);
 app.use('/api/newsletter',    newsletterRoutes);
+app.use('/api/contact',       contactRoutes);
 
 // ==================== ERROR HANDLER ====================
 if (process.env.SENTRY_DSN) Sentry.setupExpressErrorHandler(app);
