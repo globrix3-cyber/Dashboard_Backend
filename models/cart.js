@@ -28,7 +28,7 @@ async function list(userId) {
      JOIN   products  p  ON p.id  = ci.product_id
      JOIN   companies co ON co.id = p.supplier_company_id
      LEFT JOIN product_variants pv ON pv.id = ci.variant_id
-     WHERE  ci.buyer_company_id = $1
+     WHERE  ci.buyer_company_id = $1 AND p.status = 'active'
      ORDER  BY ci.created_at DESC`,
     [companyId]
   );
@@ -41,6 +41,16 @@ async function add(userId, { product_id, variant_id, quantity }) {
   const companyId = await getCompanyId(userId);
   const qty = Math.max(1, Math.trunc(Number(quantity)) || 1);
   const variantId = variant_id || null;
+
+  // Only live listings can be ordered.
+  const { rows: [live] } = await pool.query(
+    `SELECT 1 FROM products WHERE id = $1 AND status = 'active'`, [product_id]
+  );
+  if (!live) {
+    const err = new Error('This product is no longer available');
+    err.status = 404;
+    throw err;
+  }
 
   const { rows: [existing] } = await pool.query(
     `SELECT id, quantity FROM cart_items

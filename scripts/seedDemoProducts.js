@@ -3,6 +3,15 @@
      node scripts/seedDemoProducts.js
 */
 require('dotenv').config();
+
+// The live site must never show demo listings (client request, 2026-11-30). This script only runs
+// against a local development database, and only when asked for explicitly.
+if (process.env.ALLOW_DEMO_SEED !== 'yes' || process.env.NODE_ENV === 'production'
+    || /aivencloud|railway|rlwy/i.test(process.env.DATABASE_URL || '')) {
+  console.error('Refusing to seed demo products: local development databases only (set ALLOW_DEMO_SEED=yes).');
+  process.exit(1);
+}
+
 const pool = require('../config/db');
 
 const img = (seed) => `https://picsum.photos/seed/${seed}/900/900`;

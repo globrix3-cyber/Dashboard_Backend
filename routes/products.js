@@ -3,6 +3,7 @@ const router = express.Router();
 const { body, validationResult } = require('express-validator');
 
 const { authenticateToken: authenticate, optionalAuth } = require('../middleware/auth');
+const pool = require('../config/db');
 const productModel = require('../models/product');
 const logger = require('../utils/logger');
 
@@ -118,8 +119,16 @@ router.post(
 router.get('/:id', optionalAuth, async (req, res, next) => {
   try {
     const product = await productModel.findById(req.params.id);
-    if (!product) {
-      return res.status(404).json({ error: 'Product not found', code: 'NOT_FOUND' });
+    const notFound = () => res.status(404).json({ error: 'Product not found', code: 'NOT_FOUND' });
+    if (!product) return notFound();
+    // Hidden, draft or removed listings are visible only to their own supplier and to admins.
+    if (product.status !== 'active' && req.user?.role !== 'admin') {
+      if (!req.user) return notFound();
+      const { rows: [own] } = await pool.query(
+        `SELECT 1 FROM company_users WHERE user_id = $1 AND company_id = $2 LIMIT 1`,
+        [req.user.user_id, product.supplier_company_id]
+      );
+      if (!own) return notFound();
     }
     res.json({ message: 'Product fetched', data: product });
   } catch (err) { 
