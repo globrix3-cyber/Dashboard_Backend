@@ -225,10 +225,11 @@ Copy `.env.example` to `.env` and fill in the values:
 # Server
 PORT=8000
 
-# PostgreSQL (SSL required for cloud hosts like Aiven)
-DATABASE_URL=postgres://user:password@host:port/dbname?sslmode=require
+# PostgreSQL. DB_SSL=false for a database on the same server; leave unset for hosted databases that need SSL.
+DATABASE_URL=postgres://user:password@127.0.0.1:5432/dbname
+DB_SSL=false
 
-# Redis (local, Railway, or Upstash)
+# Redis
 REDIS_URL=redis://localhost:6379
 
 # JWT — generate with: openssl rand -hex 64

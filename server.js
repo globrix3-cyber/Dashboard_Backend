@@ -128,7 +128,7 @@ app.use(cors({
   credentials: true,
 }));
 app.use(cookieParser());
-// Railway sits in front of the app; trust one proxy hop so rate limits see real client IPs.
+// nginx sits in front of the app; trust one proxy hop so rate limits see real client IPs.
 app.set('trust proxy', 1);
 app.use(express.json());
 // Uptime checks and crawlers: registered before the rate limiter.

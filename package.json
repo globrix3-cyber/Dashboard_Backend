@@ -11,8 +11,7 @@
     "dev": "nodemon server.js",
     "lint": "eslint .",
     "test": "echo \"No tests configured\" && exit 0",
-    "images:cleanup:dry": "node services/imageCleanup.js --dry-run",
-    "images:migrate": "node scripts/migrate-images-to-cloudinary.js"
+    "images:cleanup:dry": "node services/imageCleanup.js --dry-run"
   },
   "dependencies": {
     "@sentry/node": "^11.10.0",
