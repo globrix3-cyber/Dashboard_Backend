@@ -13,7 +13,7 @@ const authenticateToken = async (req, res, next) => {
 
     const payload = jwt.verify(token, process.env.JWT_SECRET);
     if (!payload || !payload.user_id) {
-      return res.status(403).json({ error: 'Invalid token payload', code: 'AUTH_INVALID_TOKEN' });
+      return res.status(401).json({ error: 'Invalid token payload', code: 'AUTH_INVALID_TOKEN' });
     }
 
     const { rows } = await pool.query(
@@ -30,7 +30,7 @@ const authenticateToken = async (req, res, next) => {
     );
 
     if (rows.length === 0) {
-      return res.status(403).json({ error: 'User not found', code: 'AUTH_INVALID_USER' });
+      return res.status(401).json({ error: 'User not found', code: 'AUTH_INVALID_USER' });
     }
 
     const u = rows[0];
@@ -49,7 +49,8 @@ const authenticateToken = async (req, res, next) => {
     next();
   } catch (err) {
     logger.warn('authenticateToken failed', { message: err?.message });
-    return res.status(403).json({ error: 'Invalid token', code: 'AUTH_INVALID_TOKEN' });
+    // 401 (not 403): an expired or unreadable token means "sign in again", so the website refreshes or logs out cleanly.
+    return res.status(401).json({ error: 'Invalid token', code: 'AUTH_INVALID_TOKEN' });
   }
 };
 
