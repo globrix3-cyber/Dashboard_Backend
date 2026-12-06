@@ -3,8 +3,10 @@ const router      = express.Router();
 const authService = require('../services/authService');
 const validate    = require('../middleware/validate');
 const { authenticateToken } = require('../middleware/auth');
+const { credentials: credentialLimiter, emails: emailLimiter } = require('../middleware/rateLimit');
 
 router.post('/send-otp',
+  emailLimiter,
   validate({
     email: { required: true, type: 'string', isEmail: true },
   }),
@@ -17,6 +19,7 @@ router.post('/send-otp',
 );
 
 router.post('/register',
+  credentialLimiter,
   validate({
     email:    { required: true, type: 'string', isEmail: true },
     password: { required: true, type: 'string', minLength: 8 },
@@ -32,6 +35,7 @@ router.post('/register',
 );
 
 router.post('/login',
+  credentialLimiter,
   validate({
     email:    { required: true, type: 'string', isEmail: true },
     password: { required: true, type: 'string' },
@@ -74,6 +78,7 @@ router.post('/logout', async (req, res, next) => {
 });
 
 router.post('/forgot-password',
+  emailLimiter,
   validate({
     email: { required: true, type: 'string', isEmail: true },
   }),
@@ -86,6 +91,7 @@ router.post('/forgot-password',
 );
 
 router.post('/reset-password',
+  credentialLimiter,
   validate({
     email:        { required: true, type: 'string', isEmail: true },
     pin:          { required: true, type: 'string', minLength: 6 },
