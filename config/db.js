@@ -4,7 +4,8 @@ const logger    = require('../utils/logger');
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false }, // required for Aiven
+  // Hosted databases (Aiven) need SSL; a database on the same server (DB_SSL=false) does not.
+  ssl: process.env.DB_SSL === 'false' ? false : { rejectUnauthorized: false },
   max: 10,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
