@@ -11,7 +11,8 @@ const OPTIONS = {
 
 // Plain text (older descriptions, API users) is stored unchanged; only text containing tags is cleaned.
 function cleanDescription(value) {
-  if (typeof value !== 'string') return value;
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'string') return undefined; // arrays/objects are never valid descriptions: ignore them
   if (!/<\s*\/?\s*[a-z!]/i.test(value)) return value;
   return sanitizeHtml(value, OPTIONS).trim();
 }
