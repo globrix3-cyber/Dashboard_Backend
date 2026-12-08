@@ -130,7 +130,9 @@ app.use(cors({
 app.use(cookieParser());
 // nginx sits in front of the app; trust one proxy hop so rate limits see real client IPs.
 app.set('trust proxy', 1);
-app.use(express.json());
+// Bulk product upload carries a whole spreadsheet; it parses its own larger body after sign-in checks.
+const jsonBody = express.json();
+app.use((req, res, next) => (req.path === '/api/products/bulk' ? next() : jsonBody(req, res, next)));
 // Uptime checks and crawlers: registered before the rate limiter.
 app.use('/health',      require('./routes/health'));
 app.use('/sitemap.xml', require('./routes/sitemap'));

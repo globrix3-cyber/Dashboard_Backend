@@ -6,6 +6,8 @@ const { authenticateToken: authenticate, optionalAuth } = require('../middleware
 const pool = require('../config/db');
 const productModel = require('../models/product');
 const logger = require('../utils/logger');
+const rateLimit = require('express-rate-limit');
+const bulk = require('../utils/bulkProducts');
 
 // Validation helper
 function validationGuard(req, res) {
@@ -114,6 +116,68 @@ router.post(
     }
   }
 );
+
+/* ====================== BULK UPLOAD (spreadsheet) ====================== */
+const bulkLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 400,
+  keyGenerator: (req) => `bulk:${req.user.user_id}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many uploads in a short time. Please wait a few minutes and continue.', code: 'RATE_LIMITED' },
+});
+
+// POST /api/products/bulk  { rows: [...], dryRun: true|false }
+// dryRun (default) only checks every row; with dryRun false, up to 10 rows are saved (photo links
+// copied to Cloudinary first). Each row is saved or rejected on its own.
+router.post('/bulk', authenticate, supplierOnly, bulkLimiter, express.json({ limit: '5mb' }), async (req, res, next) => {
+  try {
+    const rows   = req.body?.rows;
+    const dryRun = req.body?.dryRun !== false;
+    const max    = dryRun ? bulk.MAX_ROWS : bulk.MAX_IMPORT_ROWS;
+    if (!Array.isArray(rows) || !rows.length) {
+      return res.status(422).json({ error: 'The file has no product rows', code: 'VALIDATION_ERROR' });
+    }
+    if (rows.length > max) {
+      return res.status(422).json({ error: `At most ${max} rows at a time`, code: 'VALIDATION_ERROR' });
+    }
+
+    const userId = req.user.user_id;
+    const { rows: [link] } = await pool.query(`SELECT company_id FROM company_users WHERE user_id = $1 LIMIT 1`, [userId]);
+    if (!link) {
+      return res.status(403).json({ error: 'Complete your company profile before adding products', code: 'NO_COMPANY' });
+    }
+    const [categories, { rows: names }] = await Promise.all([
+      productModel.getCategories(),
+      pool.query(`SELECT lower(name) AS name FROM products WHERE supplier_company_id = $1`, [link.company_id]),
+    ]);
+    const results = bulk.validateRows(rows, { categories, existingNames: new Set(names.map(n => n.name)) });
+
+    if (dryRun) {
+      return res.json({ message: 'Rows checked', data: { rows: results } });
+    }
+
+    const saved = [];
+    for (const r of results) {
+      if (r.skip) { saved.push({ row: r.row, ok: false, skipped: true, errors: [r.skip] }); continue; }
+      if (r.errors.length) { saved.push({ row: r.row, ok: false, errors: r.errors }); continue; }
+      try {
+        const { image_links: links, category_name: _c, ...product } = r.product;
+        const urls = links.length ? await bulk.importImages(links, userId) : [];
+        product.images = urls.map((image_url, n) => ({ image_url, alt_text: `${product.name} — photo ${n + 1}` }));
+        const created = await productModel.create(userId, product);
+        saved.push({ row: r.row, ok: true, id: created?.id, warnings: r.warnings });
+      } catch (err) {
+        if (!err.status || err.status >= 500) logger.error('Bulk product row failed', { row: r.row, message: err.message });
+        saved.push({ row: r.row, ok: false, errors: [err.status && err.status < 500 ? err.message : 'Could not save this row — please try again'] });
+      }
+    }
+    logger.info(`Bulk upload by ${userId}: ${saved.filter(s => s.ok).length}/${saved.length} saved`);
+    res.json({ message: 'Rows processed', data: { rows: saved } });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // GET /api/products/:id — public browsing (Faire-style); personalizes when signed in
 router.get('/:id', optionalAuth, async (req, res, next) => {
