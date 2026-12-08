@@ -191,6 +191,7 @@ function takeQuota(userId, count) {
     throw err;
   }
   q.used += count;
+  return q.start;
 }
 
 // Fair sharing: one supplier gets at most PER_USER of the slots; the queue is bounded and
@@ -207,6 +208,7 @@ const waiting = [];                           // { userId, resolve, reject, time
 function busyError() {
   const err = new Error('The server is busy copying photos. Upload the same file again in a minute — saved products are skipped.');
   err.status = 429;
+  err.notStarted = true;   // turned away before any upload began
   return err;
 }
 const canRun = (userId) => running < MAX_PARALLEL && (active.get(userId) || 0) < PER_USER;
@@ -262,7 +264,7 @@ async function uploadRemote(link, userId) {
 
 /** Copies all links of one product; throws an Error naming the first link that failed. */
 async function importImages(links, userId) {
-  takeQuota(userId, links.length);
+  const window = takeQuota(userId, links.length);
   const settled = await Promise.allSettled(links.map(l => importImage(l, userId)));
   const failed = settled.findIndex(s => s.status === 'rejected');
   if (failed !== -1) {
@@ -272,12 +274,13 @@ async function importImages(links, userId) {
       const publicId = url.split('/upload/')[1]?.replace(/^v\d+\//, '').replace(/\.[a-z0-9]+$/i, '');
       return publicId ? cloudinary.uploader.destroy(publicId) : null;
     }));
-    const busy = settled.find(s => s.status === 'rejected' && s.reason?.status === 429);
-    if (busy) {
-      // Nothing was copied for good, so these photos don't count against the daily limit.
-      quota.get(userId).used -= links.length;
-      throw busy.reason;
-    }
+    // Photos turned away by the busy queue never reached Cloudinary: give back only those,
+    // and only within the same quota window.
+    const turnedAway = settled.filter(s => s.status === 'rejected' && s.reason?.notStarted).length;
+    const q = quota.get(userId);
+    if (turnedAway && q && q.start === window) q.used = Math.max(0, q.used - turnedAway);
+    const busy = settled.find(s => s.status === 'rejected' && s.reason?.notStarted);
+    if (busy) throw busy.reason;
     const reason = settled[failed].reason?.message || settled[failed].reason?.error?.message || '';
     const err = new Error(`Photo ${failed + 1} could not be downloaded — make sure the link is public${reason ? ` (${reason.slice(0, 120)})` : ''}`);
     err.status = 422;
