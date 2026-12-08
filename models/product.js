@@ -1,5 +1,6 @@
 const pool = require('../config/db');
 const { normalizeProductImages } = require('../utils/productImages');
+const { cleanDescription } = require('../utils/richText');
 
 /* ─────────────────────────────────────────────────────────────────────────────
    Helper — resolve supplier's company_id from JWT user_id
@@ -161,7 +162,7 @@ async function create(userId, body) {
         companyId,
         body.category_id,
         body.name,
-        body.description        || null,
+        cleanDescription(body.description) || null,
         body.min_order_quantity || 1,
         body.moq_unit           || 'pieces',
         body.base_price         || null,
@@ -294,7 +295,7 @@ async function update(userId, productId, body) {
       [
         body.category_id        || null,
         body.name               || null,
-        body.description        || null,
+        cleanDescription(body.description) || null,
         body.min_order_quantity || null,
         body.moq_unit           || null,
         body.base_price         || null,
