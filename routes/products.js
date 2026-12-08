@@ -118,10 +118,11 @@ router.post(
 );
 
 /* ====================== BULK UPLOAD (spreadsheet) ====================== */
+// Checks (dry runs) are cheap but parse up to 1,000 rows; saves carry at most 10 rows each.
 const bulkLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 400,
-  keyGenerator: (req) => `bulk:${req.user.user_id}`,
+  max: (req) => (req.body?.dryRun === false ? 400 : 40),
+  keyGenerator: (req) => `bulk:${req.user.user_id}:${req.body?.dryRun === false ? 'save' : 'check'}`,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Too many uploads in a short time. Please wait a few minutes and continue.', code: 'RATE_LIMITED' },
@@ -130,7 +131,7 @@ const bulkLimiter = rateLimit({
 // POST /api/products/bulk  { rows: [...], dryRun: true|false }
 // dryRun (default) only checks every row; with dryRun false, up to 10 rows are saved (photo links
 // copied to Cloudinary first). Each row is saved or rejected on its own.
-router.post('/bulk', authenticate, supplierOnly, bulkLimiter, express.json({ limit: '5mb' }), async (req, res, next) => {
+router.post('/bulk', authenticate, supplierOnly, express.json({ limit: '5mb' }), bulkLimiter, async (req, res, next) => {
   try {
     const rows   = req.body?.rows;
     const dryRun = req.body?.dryRun !== false;

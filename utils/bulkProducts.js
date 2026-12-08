@@ -176,8 +176,40 @@ function validateRows(rows, { categories, existingNames }) {
   });
 }
 
+// Photo copies cost Cloudinary credits, so they are capped per supplier and across the server.
+const DAILY_IMAGE_QUOTA = 3000;               // per supplier per 24 h (1,000 products x 3 photos)
+const MAX_PARALLEL      = 4;                  // copies running at once on this server
+const quota = new Map();                      // userId -> { start, used }
+
+function takeQuota(userId, count) {
+  const now = Date.now();
+  let q = quota.get(userId);
+  if (!q || now - q.start > 24 * 60 * 60 * 1000) { q = { start: now, used: 0 }; quota.set(userId, q); }
+  if (q.used + count > DAILY_IMAGE_QUOTA) {
+    const err = new Error(`Daily photo limit reached (${DAILY_IMAGE_QUOTA} photos per day). Save the rest tomorrow or add photos with Edit.`);
+    err.status = 429;
+    throw err;
+  }
+  q.used += count;
+}
+
+let running = 0;
+const waiting = [];
+async function withSlot(fn) {
+  if (running >= MAX_PARALLEL) await new Promise(resolve => waiting.push(resolve));
+  running++;
+  try { return await fn(); } finally {
+    running--;
+    waiting.shift()?.();
+  }
+}
+
 /** Copies one public photo link into the user's Cloudinary product folder; returns the stored URL. */
-async function importImage(link, userId) {
+function importImage(link, userId) {
+  return withSlot(() => uploadRemote(link, userId));
+}
+
+async function uploadRemote(link, userId) {
   const result = await cloudinary.uploader.upload(directImageUrl(link), {
     folder:          `globrixa/products/${userId}`,
     public_id:       crypto.randomUUID(),
@@ -185,13 +217,14 @@ async function importImage(link, userId) {
     resource_type:   'image',
     allowed_formats: ALLOWED_FORMATS,
     transformation:  TRANSFORMATION,
-    timeout:         60000,
+    timeout:         30000,
   });
   return result.secure_url;
 }
 
 /** Copies all links of one product; throws an Error naming the first link that failed. */
 async function importImages(links, userId) {
+  takeQuota(userId, links.length);
   const settled = await Promise.allSettled(links.map(l => importImage(l, userId)));
   const failed = settled.findIndex(s => s.status === 'rejected');
   if (failed !== -1) {
