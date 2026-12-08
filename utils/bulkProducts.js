@@ -193,20 +193,58 @@ function takeQuota(userId, count) {
   q.used += count;
 }
 
+// Fair sharing: one supplier gets at most PER_USER of the slots; the queue is bounded and
+// waits time out, so nobody can tie up photo copying for everyone else.
+const PER_USER        = 2;
+const MAX_WAITING     = 40;                   // queued copies, all suppliers
+const MAX_USER_WAIT   = 10;                   // queued copies, one supplier (one product's photos)
+const WAIT_MS         = 60 * 1000;
+
 let running = 0;
-const waiting = [];
-async function withSlot(fn) {
-  if (running >= MAX_PARALLEL) await new Promise(resolve => waiting.push(resolve));
-  running++;
-  try { return await fn(); } finally {
-    running--;
-    waiting.shift()?.();
+const active  = new Map();                    // userId -> running copies
+const waiting = [];                           // { userId, resolve, reject, timer }
+
+function busyError() {
+  const err = new Error('The server is busy copying photos. Upload the same file again in a minute — saved products are skipped.');
+  err.status = 429;
+  return err;
+}
+const canRun = (userId) => running < MAX_PARALLEL && (active.get(userId) || 0) < PER_USER;
+function start(userId) { running++; active.set(userId, (active.get(userId) || 0) + 1); }
+
+function release(userId) {
+  running--;
+  const left = active.get(userId) - 1;
+  if (left) active.set(userId, left); else active.delete(userId);
+  const next = waiting.findIndex(w => canRun(w.userId));
+  if (next !== -1) {
+    const [w] = waiting.splice(next, 1);
+    clearTimeout(w.timer);
+    start(w.userId);
+    w.resolve();
   }
 }
 
+function acquire(userId) {
+  if (canRun(userId)) { start(userId); return Promise.resolve(); }
+  if (waiting.length >= MAX_WAITING || waiting.filter(w => w.userId === userId).length >= MAX_USER_WAIT) {
+    return Promise.reject(busyError());
+  }
+  return new Promise((resolve, reject) => {
+    const w = { userId, resolve, reject };
+    w.timer = setTimeout(() => {
+      const i = waiting.indexOf(w);
+      if (i !== -1) waiting.splice(i, 1);
+      reject(busyError());
+    }, WAIT_MS);
+    waiting.push(w);
+  });
+}
+
 /** Copies one public photo link into the user's Cloudinary product folder; returns the stored URL. */
-function importImage(link, userId) {
-  return withSlot(() => uploadRemote(link, userId));
+async function importImage(link, userId) {
+  await acquire(userId);
+  try { return await uploadRemote(link, userId); } finally { release(userId); }
 }
 
 async function uploadRemote(link, userId) {
@@ -234,6 +272,12 @@ async function importImages(links, userId) {
       const publicId = url.split('/upload/')[1]?.replace(/^v\d+\//, '').replace(/\.[a-z0-9]+$/i, '');
       return publicId ? cloudinary.uploader.destroy(publicId) : null;
     }));
+    const busy = settled.find(s => s.status === 'rejected' && s.reason?.status === 429);
+    if (busy) {
+      // Nothing was copied for good, so these photos don't count against the daily limit.
+      quota.get(userId).used -= links.length;
+      throw busy.reason;
+    }
     const reason = settled[failed].reason?.message || settled[failed].reason?.error?.message || '';
     const err = new Error(`Photo ${failed + 1} could not be downloaded — make sure the link is public${reason ? ` (${reason.slice(0, 120)})` : ''}`);
     err.status = 422;
