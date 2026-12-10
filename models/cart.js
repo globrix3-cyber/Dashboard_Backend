@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { listedSql } = require('../utils/listing');
 
 async function getCompanyId(userId) {
   const { rows } = await pool.query(
@@ -28,7 +29,7 @@ async function list(userId) {
      JOIN   products  p  ON p.id  = ci.product_id
      JOIN   companies co ON co.id = p.supplier_company_id
      LEFT JOIN product_variants pv ON pv.id = ci.variant_id
-     WHERE  ci.buyer_company_id = $1 AND p.status = 'active'
+     WHERE  ci.buyer_company_id = $1 AND ${listedSql('p')}
      ORDER  BY ci.created_at DESC`,
     [companyId]
   );
@@ -44,7 +45,7 @@ async function add(userId, { product_id, variant_id, quantity }) {
 
   // Only live listings can be ordered.
   const { rows: [live] } = await pool.query(
-    `SELECT 1 FROM products WHERE id = $1 AND status = 'active'`, [product_id]
+    `SELECT 1 FROM products p WHERE p.id = $1 AND ${listedSql('p')}`, [product_id]
   );
   if (!live) {
     const err = new Error('This product is no longer available');

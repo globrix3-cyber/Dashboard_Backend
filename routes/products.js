@@ -196,8 +196,8 @@ router.get('/:id', optionalAuth, async (req, res, next) => {
     const product = await productModel.findById(req.params.id);
     const notFound = () => res.status(404).json({ error: 'Product not found', code: 'NOT_FOUND' });
     if (!product) return notFound();
-    // Hidden, draft or removed listings are visible only to their own supplier and to admins.
-    if (product.status !== 'active' && req.user?.role !== 'admin') {
+    // Hidden, draft or suspended-supplier listings are visible only to their own supplier and to admins.
+    if (!product.is_listed && req.user?.role !== 'admin') {
       if (!req.user) return notFound();
       const { rows: [own] } = await pool.query(
         `SELECT 1 FROM company_users WHERE user_id = $1 AND company_id = $2 LIMIT 1`,

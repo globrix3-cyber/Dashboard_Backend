@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const pool    = require('../config/db');
+const { listedSql } = require('../utils/listing');
 const logger  = require('../utils/logger');
 
 const SITE_URL = 'https://www.globrixa.com';
@@ -44,8 +45,8 @@ const urlEntry = ({ loc, lastmod, changefreq, priority }) =>
 async function buildSitemap() {
   const { rows } = await pool.query(
     `SELECT id, COALESCE(updated_at, created_at) AS lastmod
-     FROM   products
-     WHERE  status = 'active'
+     FROM   products p
+     WHERE  ${listedSql('p')}
      ORDER  BY COALESCE(updated_at, created_at) DESC
      LIMIT  $1`,
     [MAX_URLS - STATIC_PAGES.length]

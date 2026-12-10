@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { listedSql } = require('../utils/listing');
 const { normalizeProductImages } = require('../utils/productImages');
 const { cleanDescription } = require('../utils/richText');
 
@@ -58,7 +59,7 @@ async function findAll({ userId, role, limit = null }) {
        ) AS images
      FROM   products p
      JOIN   categories c ON c.id = p.category_id
-     WHERE  p.status = 'active'
+     WHERE  ${listedSql('p')}
      ORDER  BY p.created_at DESC
      LIMIT  $1`,
     [limit]
@@ -81,7 +82,8 @@ async function findById(productId) {
        co.city             AS supplier_city,
        co.state_province   AS supplier_state,
        co.country          AS supplier_country,
-       co.verified_status  AS supplier_verified_status
+       co.verified_status  AS supplier_verified_status,
+       ${listedSql('p')}   AS is_listed
      FROM   products p
      JOIN   categories c  ON c.id  = p.category_id
      JOIN   companies  co ON co.id = p.supplier_company_id
@@ -391,7 +393,7 @@ async function getCategories() {
             (SELECT COUNT(*)::int
              FROM   products p
              JOIN   categories pc ON pc.id = p.category_id
-             WHERE  p.status = 'active' AND (pc.id = c.id OR pc.parent_id = c.id)) AS product_count
+             WHERE  ${listedSql('p')} AND (pc.id = c.id OR pc.parent_id = c.id)) AS product_count
      FROM   categories c
      WHERE  c.is_active = true
      ORDER  BY c.sort_order, c.name`
