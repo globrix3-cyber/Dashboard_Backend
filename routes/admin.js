@@ -171,6 +171,147 @@ router.patch('/companies/:id/verify', authenticateToken, adminOnly, async (req, 
   } catch (err) { next(err); }
 });
 
+/* ── Catalogue categories ──────────────────────────────────────────────────── */
+const { CATALOG_FROM, inCatalogSql, slugify } = require('../utils/catalogCategories');
+
+const httpError = (status, error, code = 'VALIDATION_ERROR') => Object.assign(new Error(error), { status, code });
+
+function cleanName(raw) {
+  const name = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+  if (name.length < 2 || name.length > 80) throw httpError(422, 'Category name must be 2 to 80 characters');
+  return name;
+}
+
+async function assertNameFree(client, name, exceptId = null) {
+  const { rows } = await client.query(
+    `SELECT 1 FROM categories WHERE parent_id IS NULL AND lower(name) = lower($1) AND ($2::uuid IS NULL OR id <> $2) LIMIT 1`,
+    [name, exceptId]
+  );
+  if (rows.length) throw httpError(409, `A category called "${name}" already exists`, 'DUPLICATE');
+}
+
+async function uniqueSlug(client, name) {
+  const base = slugify(name);
+  for (let n = 1; n < 100; n++) {
+    const slug = n === 1 ? base : `${base}-${n}`;
+    const { rows } = await client.query('SELECT 1 FROM categories WHERE slug = $1', [slug]);
+    if (!rows.length) return slug;
+  }
+  return `${base}-${Date.now()}`;
+}
+
+async function catalogCategory(client, id) {
+  const { rows: [cat] } = await client.query(`SELECT * FROM categories c WHERE c.id = $1 AND ${inCatalogSql('c')}`, [id]);
+  if (!cat) throw httpError(404, 'Category not found', 'NOT_FOUND');
+  return cat;
+}
+
+// GET /api/admin/categories — catalogue categories in display order, with how many products use each
+router.get('/categories', authenticateToken, adminOnly, async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT c.id, c.name, c.slug, c.sort_order, c.created_at,
+              (SELECT COUNT(*)::int FROM products p WHERE p.category_id = c.id OR p.category_id IN (SELECT id FROM categories s WHERE s.parent_id = c.id)) AS product_count,
+              (SELECT COUNT(*)::int FROM products p WHERE (p.category_id = c.id OR p.category_id IN (SELECT id FROM categories s WHERE s.parent_id = c.id)) AND p.status = 'active') AS live_count
+       FROM categories c WHERE ${inCatalogSql('c')} AND c.is_active
+       ORDER BY c.sort_order, c.name`
+    );
+    res.json({ data: rows });
+  } catch (err) { next(err); }
+});
+
+// POST /api/admin/categories { name } — added at the end of the list
+router.post('/categories', authenticateToken, adminOnly, async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const name = cleanName(req.body?.name);
+    await client.query('BEGIN');
+    await client.query('LOCK TABLE categories IN SHARE ROW EXCLUSIVE MODE');
+    await assertNameFree(client, name);
+    const { rows: [{ next: sortOrder }] } = await client.query(
+      `SELECT GREATEST(COALESCE(MAX(sort_order), $1), $1) + 1 AS next FROM categories c WHERE ${inCatalogSql('c')}`, [CATALOG_FROM]
+    );
+    const { rows: [cat] } = await client.query(
+      `INSERT INTO categories (name, slug, parent_id, sort_order, is_active) VALUES ($1, $2, NULL, $3, true)
+       RETURNING id, name, slug, sort_order`,
+      [name, await uniqueSlug(client, name), sortOrder]
+    );
+    await client.query('COMMIT');
+    res.status(201).json({ data: { ...cat, product_count: 0, live_count: 0 }, message: 'Category added' });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    next(err);
+  } finally { client.release(); }
+});
+
+// PATCH /api/admin/categories/:id { name } — rename (products stay in it)
+router.patch('/categories/:id', authenticateToken, adminOnly, async (req, res, next) => {
+  try {
+    const name = cleanName(req.body?.name);
+    await catalogCategory(pool, req.params.id);
+    await assertNameFree(pool, name, req.params.id);
+    const { rows: [cat] } = await pool.query(
+      'UPDATE categories SET name = $1 WHERE id = $2 RETURNING id, name, slug, sort_order', [name, req.params.id]
+    );
+    res.json({ data: cat, message: 'Category renamed' });
+  } catch (err) { next(err); }
+});
+
+// POST /api/admin/categories/:id/move { direction: 'up' | 'down' } — swap with its neighbour
+router.post('/categories/:id/move', authenticateToken, adminOnly, async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const up = req.body?.direction === 'up';
+    if (!up && req.body?.direction !== 'down') throw httpError(422, 'direction must be up or down');
+    await client.query('BEGIN');
+    await client.query('LOCK TABLE categories IN SHARE ROW EXCLUSIVE MODE');
+    const cat = await catalogCategory(client, req.params.id);
+    const { rows: [other] } = await client.query(
+      `SELECT id, sort_order FROM categories c WHERE ${inCatalogSql('c')} AND c.is_active AND c.id <> $1
+         AND (c.sort_order, c.name) ${up ? '<' : '>'} ($2, $3)
+       ORDER BY c.sort_order ${up ? 'DESC' : 'ASC'}, c.name ${up ? 'DESC' : 'ASC'} LIMIT 1`,
+      [cat.id, cat.sort_order, cat.name]
+    );
+    if (other) {
+      // Equal sort orders can't swap, so nudge apart first (still within the catalogue range).
+      const a = other.sort_order === cat.sort_order ? cat.sort_order + (up ? 1 : -1) : other.sort_order;
+      await client.query('UPDATE categories SET sort_order = $1 WHERE id = $2', [a, cat.id]);
+      await client.query('UPDATE categories SET sort_order = $1 WHERE id = $2', [cat.sort_order, other.id]);
+    }
+    await client.query('COMMIT');
+    res.json({ data: { moved: Boolean(other) } });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    next(err);
+  } finally { client.release(); }
+});
+
+// DELETE /api/admin/categories/:id — only when no product or buyer request uses it
+router.delete('/categories/:id', authenticateToken, adminOnly, async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('LOCK TABLE categories IN SHARE ROW EXCLUSIVE MODE');
+    const cat = await catalogCategory(client, req.params.id);
+    const { rows: [use] } = await client.query(
+      `WITH ids AS (SELECT id FROM categories WHERE id = $1 OR parent_id = $1)
+       SELECT (SELECT COUNT(*)::int FROM products WHERE category_id IN (SELECT id FROM ids)) AS products,
+              (SELECT COUNT(*)::int FROM rfqs     WHERE category_id IN (SELECT id FROM ids)) AS rfqs`,
+      [cat.id]
+    );
+    if (use.products || use.rfqs) {
+      const parts = [use.products && `${use.products} product${use.products === 1 ? '' : 's'}`, use.rfqs && `${use.rfqs} buyer request${use.rfqs === 1 ? '' : 's'}`].filter(Boolean);
+      throw httpError(409, `"${cat.name}" is used by ${parts.join(' and ')}. Move them to another category first, then remove it.`, 'IN_USE');
+    }
+    await client.query('DELETE FROM categories WHERE id = $1', [cat.id]);
+    await client.query('COMMIT');
+    res.json({ message: 'Category removed' });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    next(err);
+  } finally { client.release(); }
+});
+
 /* ── Platform Stats ─────────────────────────────────────────────────────���───── */
 
 // GET /api/admin/stats — each query is independent so a missing table never kills the whole response

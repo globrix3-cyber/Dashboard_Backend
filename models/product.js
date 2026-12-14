@@ -1,5 +1,6 @@
 const pool = require('../config/db');
 const { listedSql } = require('../utils/listing');
+const { inCatalogSql } = require('../utils/catalogCategories');
 const { normalizeProductImages } = require('../utils/productImages');
 const { cleanDescription } = require('../utils/richText');
 
@@ -390,6 +391,7 @@ async function remove(userId, productId) {
 async function getCategories() {
   const { rows } = await pool.query(
     `SELECT c.id, c.name, c.slug, c.parent_id, c.description, c.icon_url, c.sort_order,
+            ${inCatalogSql('c')} AS in_catalog,
             (SELECT COUNT(*)::int
              FROM   products p
              JOIN   categories pc ON pc.id = p.category_id
