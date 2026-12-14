@@ -8,6 +8,8 @@ const { sendContactEnquiryAlert } = require('../utils/mailer');
 const router = express.Router();
 
 // Table: scripts/sql/2026-11-29-contact-enquiries.sql
+// The form asks for "Your name" and "Company name": the name is stored in first_name and the
+// company in the surname column (the table predates the change and held no rows when it was made).
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const STATUSES = ['new', 'replied', 'closed'];
@@ -29,15 +31,15 @@ router.post('/', submitLimiter, async (req, res) => {
   // Honeypot: hidden from people, bots fill it. Pretend success.
   if (clean(b.website, 200)) return res.json(THANKS);
 
-  const firstName = clean(b.first_name, 80);
-  const surname   = clean(b.surname, 80);
+  const firstName = clean(b.name ?? b.first_name, 80);
+  const company   = clean(b.company ?? b.surname, 120);
   const email     = clean(b.email, 254).toLowerCase();
   const phone     = clean(b.phone, 40);
   const message   = clean(b.message, 5000);
   const consent   = b.call_consent === true || b.call_consent === 'yes';
 
   const errors = [];
-  if (!firstName) errors.push('Please enter your first name');
+  if (!firstName) errors.push('Please enter your name');
   if (!EMAIL_RE.test(email)) errors.push('Please enter a valid email address');
   if (phone && !/^\+?[0-9 ()-]{6,25}$/.test(phone)) errors.push('Please enter a valid phone number');
   if (consent && !phone) errors.push('Please add a phone number so we can call you');
@@ -49,10 +51,10 @@ router.post('/', submitLimiter, async (req, res) => {
       `INSERT INTO contact_enquiries (first_name, surname, email, phone, call_consent, message, ip, user_agent)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING id, created_at`,
-      [firstName, surname || null, email, phone || null, consent, message, req.ip, clean(req.get('user-agent'), 300) || null]
+      [firstName, company || null, email, phone || null, consent, message, req.ip, clean(req.get('user-agent'), 300) || null]
     );
     // The enquiry is saved; the email alert is a bonus and must not fail the request.
-    sendContactEnquiryAlert({ id: row.id, firstName, surname, email, phone, consent, message })
+    sendContactEnquiryAlert({ id: row.id, firstName, company, email, phone, consent, message })
       .catch((err) => logger.error('Contact alert email failed', { id: row.id, message: err.message }));
     return res.status(201).json({ ...THANKS, data: { id: row.id } });
   } catch (err) {
@@ -72,7 +74,7 @@ router.get('/enquiries', authenticateToken, adminOnly, async (req, res, next) =>
     const status = STATUSES.includes(req.query.status) ? req.query.status : null;
     const limit  = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 500);
     const { rows } = await pool.query(
-      `SELECT id, first_name, surname, email, phone, call_consent, message, status, created_at, updated_at
+      `SELECT id, first_name, surname AS company, email, phone, call_consent, message, status, created_at, updated_at
          FROM contact_enquiries
         WHERE ($1::text IS NULL OR status = $1)
         ORDER BY created_at DESC, id DESC

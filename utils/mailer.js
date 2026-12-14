@@ -64,20 +64,21 @@ async function sendEmailVerificationOtp(to, otp) {
 const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // New Contact us enquiry -> the team's inbox. Reply-To is the visitor, so "Reply" answers them directly.
-async function sendContactEnquiryAlert({ id, firstName, surname, email, phone, consent, message }) {
+async function sendContactEnquiryAlert({ id, firstName, company, email, phone, consent, message }) {
   const to = (process.env.CONTACT_ALERT_EMAIL || 'support@globrixa.com').split(',').map((s) => s.trim()).filter(Boolean);
-  const name = [firstName, surname].filter(Boolean).join(' ');
+  const name = company ? `${firstName} (${company})` : firstName;
   const callLine = consent ? `Yes - call ${phone}` : 'No - reply by email';
   const { error } = await resend.emails.send({
     from:    FROM,
     to,
     replyTo: email,
     subject: `New enquiry from ${name} (#${id})`,
-    text:    `New Contact us enquiry #${id}\n\nName: ${name}\nEmail: ${email}\nPhone: ${phone || '-'}\nPermission to call: ${callLine}\n\n${message}\n\nReply to this email to answer ${firstName} directly. All enquiries: Admin dashboard > Enquiries.`,
+    text:    `New Contact us enquiry #${id}\n\nName: ${firstName}\nCompany: ${company || '-'}\nEmail: ${email}\nPhone: ${phone || '-'}\nPermission to call: ${callLine}\n\n${message}\n\nReply to this email to answer ${firstName} directly. All enquiries: Admin dashboard > Enquiries.`,
     html: `
       <div style="font-family: 'DM Sans', Arial, sans-serif; max-width: 560px; margin: 0 auto; color: #2B2016;">
         <h2 style="font-family: Georgia, serif; font-weight: 400; color: #5B4632;">New enquiry from ${escapeHtml(name)}</h2>
         <table style="font-size: 14px; border-collapse: collapse; margin: 12px 0 18px;">
+          <tr><td style="padding: 4px 16px 4px 0; color: #79634E;">Company</td><td>${escapeHtml(company || '-')}</td></tr>
           <tr><td style="padding: 4px 16px 4px 0; color: #79634E;">Email</td><td><a href="mailto:${escapeHtml(email)}">${escapeHtml(email)}</a></td></tr>
           <tr><td style="padding: 4px 16px 4px 0; color: #79634E;">Phone</td><td>${escapeHtml(phone || '-')}</td></tr>
           <tr><td style="padding: 4px 16px 4px 0; color: #79634E;">May we call?</td><td>${escapeHtml(callLine)}</td></tr>
