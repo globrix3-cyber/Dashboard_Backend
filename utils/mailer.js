@@ -4,10 +4,13 @@ const logger     = require('./logger');
 // Resend sends over HTTPS — works on Railway (and any host) unlike SMTP.
 const resend = new Resend(process.env.RESEND_API_KEY);
 const FROM   = 'Globrixa <noreply@globrixa.com>';
+// Replies to customer emails reach the team's inbox instead of the unmonitored noreply address.
+const SUPPORT = process.env.SUPPORT_EMAIL || 'support@globrixa.com';
 
 async function sendPasswordResetPin(to, pin) {
   const { error } = await resend.emails.send({
     from:    FROM,
+    replyTo: SUPPORT,
     to:      [to],
     subject: 'Your Globrixa password reset PIN',
     text:    `Your password reset PIN is ${pin}. It expires in 15 minutes. If you didn't request this, you can safely ignore this email.`,
@@ -36,6 +39,7 @@ async function sendPasswordResetPin(to, pin) {
 async function sendEmailVerificationOtp(to, otp) {
   const { error } = await resend.emails.send({
     from:    FROM,
+    replyTo: SUPPORT,
     to:      [to],
     subject: `${otp} is your Globrixa verification code`,
     text:    `Your Globrixa email verification code is ${otp}. It expires in 10 minutes. If you didn't create an account, ignore this email.`,
