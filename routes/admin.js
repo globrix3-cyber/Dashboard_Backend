@@ -15,7 +15,8 @@ function adminOnly(req, res, next) {
 // GET /api/admin/users
 router.get('/users', authenticateToken, adminOnly, async (req, res, next) => {
   try {
-    const { page = 1, limit = 20, search, role, status } = req.query;
+    const { page = 1, search, role, status } = req.query;
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 500);
     const offset = (page - 1) * parseInt(limit);
 
     const conds  = [];
@@ -36,11 +37,20 @@ router.get('/users', authenticateToken, adminOnly, async (req, res, next) => {
     const { rows } = await pool.query(
       `SELECT u.id, u.email, u.full_name, u.phone_number, u.is_active, u.created_at,
               r.name AS role,
-              c.legal_name AS company, c.city
+              c.legal_name AS company, c.city,
+              GREATEST(ev.last_active, (SELECT max(s.created_at) FROM user_sessions s WHERE s.user_id = u.id)) AS last_active,
+              COALESCE(ev.last_country, c.country) AS country,
+              COALESCE(ev.views_30d, 0) AS views_30d
        FROM users u
        LEFT JOIN roles r ON r.id = u.role_id
        LEFT JOIN company_users cu ON cu.user_id = u.id AND cu.is_active = true
        LEFT JOIN companies c ON c.id = cu.company_id
+       LEFT JOIN LATERAL (
+         SELECT max(e.created_at) AS last_active,
+                (array_agg(e.country ORDER BY e.created_at DESC) FILTER (WHERE e.country IS NOT NULL))[1] AS last_country,
+                count(*) FILTER (WHERE e.event = 'product_view' AND e.created_at > now() - interval '30 days')::int AS views_30d
+         FROM user_events e WHERE e.user_id = u.id
+       ) ev ON true
        ${where}
        ORDER BY u.created_at DESC
        LIMIT $${idx++} OFFSET $${idx++}`,
@@ -89,9 +99,67 @@ router.get('/users/:id', authenticateToken, adminOnly, async (req, res, next) =>
       [req.params.id]
     );
 
-    res.json({ data: { ...user, onboarding_answers: onboarding?.answers || null, onboarding_role: onboarding?.role || null } });
+    const activity = await userActivity(user);
+    res.json({ data: { ...user, onboarding_answers: onboarding?.answers || null, onboarding_role: onboarding?.role || null, activity } });
   } catch (err) { next(err); }
 });
+
+// Everything Admin → Users shows about one person's activity. Events come from user_events
+// (scripts/sql/2026-12-20-user-events.sql); RFQs, orders, cart and samples belong to their company.
+async function userActivity(user) {
+  const id = user.id;
+  const q = (sql, vals = [id]) => pool.query(sql, vals).then((r) => r.rows);
+  const [[summary], recentViews, timeline, [counts], recentRfqs] = await Promise.all([
+    q(`SELECT count(*) FILTER (WHERE event = 'login')::int AS logins,
+             count(*) FILTER (WHERE event = 'login' AND created_at > now() - interval '30 days')::int AS logins_30d,
+             count(DISTINCT (created_at AT TIME ZONE 'Asia/Kolkata')::date) FILTER (WHERE created_at > now() - interval '30 days')::int AS active_days_30d,
+             count(*) FILTER (WHERE event = 'product_view')::int AS product_views,
+             count(DISTINCT product_id) FILTER (WHERE event = 'product_view')::int AS products_viewed,
+             GREATEST(max(created_at), (SELECT max(s.created_at) FROM user_sessions s WHERE s.user_id = $1)) AS last_active,
+             min(created_at) AS tracking_since,
+             (array_agg(country ORDER BY created_at DESC) FILTER (WHERE country IS NOT NULL))[1] AS last_country,
+             (array_agg(device  ORDER BY created_at DESC) FILTER (WHERE device  IS NOT NULL))[1] AS last_device,
+             COALESCE(array_agg(DISTINCT country) FILTER (WHERE country IS NOT NULL), '{}') AS countries,
+             COALESCE(array_agg(DISTINCT device)  FILTER (WHERE device  IS NOT NULL), '{}') AS devices
+        FROM user_events WHERE user_id = $1`),
+    q(`SELECT p.id, p.name, count(*)::int AS times, max(e.created_at) AS last_viewed
+        FROM user_events e JOIN products p ON p.id = e.product_id
+       WHERE e.user_id = $1 AND e.event = 'product_view'
+       GROUP BY p.id, p.name ORDER BY max(e.created_at) DESC LIMIT 20`),
+    q(`SELECT * FROM (
+        SELECT e.event AS kind, e.created_at AS at, p.name AS detail, e.product_id AS ref, e.country, e.device
+          FROM user_events e LEFT JOIN products p ON p.id = e.product_id
+         WHERE e.user_id = $1 AND e.event <> 'active'
+        UNION ALL
+        SELECT 'wishlist', w.created_at, p.name, w.product_id, NULL, NULL
+          FROM wishlist_items w JOIN products p ON p.id = w.product_id WHERE w.user_id = $1
+        UNION ALL
+        SELECT 'rfq', r.created_at, r.title, r.id, NULL, NULL
+          FROM rfqs r JOIN company_users cu ON cu.company_id = r.buyer_company_id AND cu.user_id = $1
+        UNION ALL
+        SELECT 'order', o.created_at, o.order_number, o.id, NULL, NULL
+          FROM orders o JOIN company_users cu ON cu.company_id = o.buyer_company_id AND cu.user_id = $1
+        UNION ALL
+        SELECT 'enquiry', ce.created_at, left(ce.message, 120), NULL, NULL, NULL
+          FROM contact_enquiries ce WHERE lower(ce.email) = lower($2)
+      ) t ORDER BY at DESC LIMIT 60`, [id, user.email]),
+    q(`SELECT
+        (SELECT count(*)::int FROM wishlist_items WHERE user_id = $1) AS wishlist,
+        (SELECT count(*)::int FROM cart_items ci JOIN company_users cu ON cu.company_id = ci.buyer_company_id AND cu.user_id = $1) AS cart_items,
+        (SELECT count(*)::int FROM rfqs r JOIN company_users cu ON cu.company_id = r.buyer_company_id AND cu.user_id = $1) AS rfqs,
+        (SELECT count(*)::int FROM orders o JOIN company_users cu ON cu.company_id = o.buyer_company_id AND cu.user_id = $1) AS orders,
+        (SELECT count(*)::int FROM sample_requests sr JOIN company_users cu ON cu.company_id = sr.buyer_company_id AND cu.user_id = $1) AS samples,
+        (SELECT count(*)::int FROM messages WHERE sender_user_id = $1) AS messages_sent,
+        (SELECT count(*)::int FROM rfq_responses rr JOIN company_users cu ON cu.company_id = rr.supplier_company_id AND cu.user_id = $1) AS quotes_sent,
+        (SELECT count(*)::int FROM products p JOIN company_users cu ON cu.company_id = p.supplier_company_id AND cu.user_id = $1) AS products_listed,
+        (SELECT count(*)::int FROM products p JOIN company_users cu ON cu.company_id = p.supplier_company_id AND cu.user_id = $1 WHERE p.status = 'active') AS products_active,
+        (SELECT count(*)::int FROM contact_enquiries WHERE lower(email) = lower($2)) AS enquiries`, [id, user.email]),
+    q(`SELECT r.id, r.title, r.status, r.quantity, r.quantity_unit, r.created_at
+        FROM rfqs r JOIN company_users cu ON cu.company_id = r.buyer_company_id AND cu.user_id = $1
+       ORDER BY r.created_at DESC LIMIT 5`),
+  ]);
+  return { summary, counts, recent_views: recentViews, recent_rfqs: recentRfqs, timeline };
+}
 
 /* ── Companies ─────────────────────────────────────────────────────────────── */
 

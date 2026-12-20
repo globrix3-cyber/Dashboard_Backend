@@ -1,6 +1,7 @@
 const express     = require('express');
 const router      = express.Router();
 const authService = require('../services/authService');
+const { recordLogin, recordSignup } = require('../utils/userActivity');
 const validate    = require('../middleware/validate');
 const { authenticateToken } = require('../middleware/auth');
 const { credentials: credentialLimiter, emails: emailLimiter } = require('../middleware/rateLimit');
@@ -29,6 +30,7 @@ router.post('/register',
   async (req, res, next) => {
     try {
       const result = await authService.register(req.body);
+      if (result?.user?.id) recordSignup(req, result.user.id);
       res.status(201).json({ message: 'Registration successful', data: result });
     } catch (err) { next(err); }
   }
@@ -49,6 +51,7 @@ router.post('/login',
         device_info: req.headers['user-agent'],
         ip_address:  req.ip,
       });
+      if (result?.user?.id) recordLogin(req, result.user.id);
       res.json({ message: 'Login successful', data: result });
     } catch (err) { next(err); }
   }

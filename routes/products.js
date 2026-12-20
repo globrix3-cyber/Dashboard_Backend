@@ -8,6 +8,7 @@ const productModel = require('../models/product');
 const logger = require('../utils/logger');
 const rateLimit = require('express-rate-limit');
 const bulk = require('../utils/bulkProducts');
+const { productView } = require('../utils/userActivity');
 
 // Validation helper
 function validationGuard(req, res) {
@@ -196,6 +197,7 @@ router.get('/:id', optionalAuth, async (req, res, next) => {
     const product = await productModel.findById(req.params.id);
     const notFound = () => res.status(404).json({ error: 'Product not found', code: 'NOT_FOUND' });
     if (!product) return notFound();
+    if (product.is_listed) productView(req, product.id); // signed-in buyers only; guests are not recorded
     // Hidden, draft or suspended-supplier listings are visible only to their own supplier and to admins.
     if (!product.is_listed && req.user?.role !== 'admin') {
       if (!req.user) return notFound();

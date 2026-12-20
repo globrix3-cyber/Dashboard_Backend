@@ -1,6 +1,7 @@
 const jwt    = require('jsonwebtoken');
 const pool   = require('../config/db');
 const logger = require('../utils/logger');
+const { touchActive } = require('../utils/userActivity');
 
 const authenticateToken = async (req, res, next) => {
   try {
@@ -45,6 +46,7 @@ const authenticateToken = async (req, res, next) => {
       role_id: u.role_id || null,
       role:    u.role    || null,
     };
+    touchActive(req);
 
     next();
   } catch (err) {
@@ -90,6 +92,7 @@ const optionalAuth = async (req, res, next) => {
     req.user = (u && u.is_active)
       ? { user_id: u.user_id, email: u.email, role_id: u.role_id || null, role: u.role || null }
       : null;
+    touchActive(req);
 
     next();
   } catch {
