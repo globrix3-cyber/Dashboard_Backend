@@ -161,6 +161,21 @@ async function userActivity(user) {
   return { summary, counts, recent_views: recentViews, recent_rfqs: recentRfqs, timeline };
 }
 
+// GET /api/admin/traffic?days=30 — anonymous website traffic (guests and signed-in), from utils/traffic.
+router.get('/traffic', authenticateToken, adminOnly, async (req, res, next) => {
+  try {
+    const days = Math.min(Math.max(parseInt(req.query.days, 10) || 30, 7), 90);
+    const data = await require('../utils/traffic').report(days);
+    const ids = data.products.map((p) => p.key);
+    const { rows } = ids.length
+      ? await pool.query('SELECT id::text, name FROM products WHERE id = ANY($1::uuid[])', [ids])
+      : { rows: [] };
+    const names = Object.fromEntries(rows.map((r) => [r.id, r.name]));
+    data.products = data.products.map((p) => ({ ...p, name: names[p.key] || 'Removed product' }));
+    res.json({ data });
+  } catch (err) { next(err); }
+});
+
 /* ── Companies ─────────────────────────────────────────────────────────────── */
 
 // GET /api/admin/companies

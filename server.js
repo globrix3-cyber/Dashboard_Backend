@@ -213,6 +213,7 @@ app.use('/api/uploads',       uploadsRoutes);
 app.use('/api/wishlist',      wishlistRoutes);
 app.use('/api/newsletter',    newsletterRoutes);
 app.use('/api/contact',       contactRoutes);
+app.use('/api/track',         require('./routes/track'));
 
 // ==================== ERROR HANDLER ====================
 if (process.env.SENTRY_DSN) Sentry.setupExpressErrorHandler(app);
