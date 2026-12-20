@@ -2,7 +2,9 @@
 // one set of keys per India-time day, kept for 400 days. No names, emails or IP addresses are stored:
 // visitors are a random browser id counted with HyperLogLog and a short-lived "seen today" flag.
 
+const crypto = require('crypto');
 const redis = require('../config/redis');
+const pool  = require('../config/db');
 const { countryOf } = require('./userActivity');
 
 const KEEP_SEC = 400 * 24 * 3600;
@@ -19,6 +21,17 @@ function deviceKind(ua) {
   return 'Desktop';
 }
 
+// Well-known places visitors come from. Anything else keeps its hostname but only counts
+// when it brings a new visitor (see recordView), so it can't be used to flood the list.
+const KNOWN_HOSTS = [
+  [/mail\.google\.com$|outlook\.|mail\.yahoo\./, 'Email'],
+  [/google\./, 'Google'], [/bing\.com$/, 'Bing'], [/duckduckgo\.com$/, 'DuckDuckGo'], [/yahoo\./, 'Yahoo'],
+  [/instagram\.com$/, 'Instagram'], [/facebook\.com$|fb\.com$|fb\.me$/, 'Facebook'], [/linkedin\.com$|lnkd\.in$/, 'LinkedIn'],
+  [/whatsapp\.com$|wa\.me$/, 'WhatsApp'], [/t\.co$|twitter\.com$|x\.com$/, 'X (Twitter)'], [/youtube\.com$|youtu\.be$/, 'YouTube'],
+  [/pinterest\./, 'Pinterest'], [/chatgpt\.com$|openai\.com$/, 'ChatGPT'],
+];
+const KNOWN_SOURCES = new Set(KNOWN_HOSTS.map(([, name]) => name));
+
 // Where the visit came from: a utm_source tag, else the referring site's name, else Direct.
 function sourceOf(ref, utm) {
   if (utm) return String(utm).toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 40) || 'Other';
@@ -26,13 +39,7 @@ function sourceOf(ref, utm) {
   let host = '';
   try { host = new URL(ref).hostname.toLowerCase().replace(/^www\.|^m\.|^l\./, ''); } catch { return 'Other'; }
   if (!host || /(^|\.)globrixa\.com$/.test(host)) return null; // internal click — not a new source
-  const known = [
-    [/google\./, 'Google'], [/bing\.com$/, 'Bing'], [/duckduckgo\.com$/, 'DuckDuckGo'], [/yahoo\./, 'Yahoo'],
-    [/instagram\.com$/, 'Instagram'], [/facebook\.com$|fb\.com$|fb\.me$/, 'Facebook'], [/linkedin\.com$|lnkd\.in$/, 'LinkedIn'],
-    [/whatsapp\.com$|wa\.me$/, 'WhatsApp'], [/t\.co$|twitter\.com$|x\.com$/, 'X (Twitter)'], [/youtube\.com$|youtu\.be$/, 'YouTube'],
-    [/pinterest\./, 'Pinterest'], [/chatgpt\.com$|openai\.com$/, 'ChatGPT'], [/mail\.google\.com$|outlook\./, 'Email'],
-  ];
-  const hit = known.find(([re]) => re.test(host));
+  const hit = KNOWN_HOSTS.find(([re]) => re.test(host));
   return hit ? hit[1] : host.slice(0, 60);
 }
 
@@ -54,6 +61,29 @@ function pageOf(path) {
 
 // Caps so nobody can flood the counter with endless distinct values (per India-time day).
 const CAP = { sources: 200, products: 2000, countries: 260, newVisitors: 50000 };
+// Real product ids, refreshed every 10 minutes, so made-up ids are never counted.
+let productIds = new Set();
+let productIdsAt = 0;
+async function isRealProduct(id) {
+  if (Date.now() - productIdsAt > 10 * 60 * 1000) {
+    productIdsAt = Date.now();
+    try {
+      const { rows } = await pool.query('SELECT id::text FROM products');
+      productIds = new Set(rows.map((r) => r.id));
+    } catch { /* keep the last list */ }
+  }
+  return productIds.has(id);
+}
+
+// One network can add at most 30 new visitors a day, so a single source can't skew country/source/device.
+async function ipAllowsNewVisitor(req, d) {
+  const ipKey = `tv:ipnew:${d}:${crypto.createHash('sha256').update(String(req.ip || '')).digest('hex').slice(0, 16)}`;
+  const n = await redis.incr(ipKey);
+  if (n === 1) await redis.expire(ipKey, 2 * 24 * 3600);
+  return n <= 30;
+}
+
+// Check-then-add is not atomic, so a cap can be passed by a handful under heavy load; that is harmless here.
 async function capped(key, member, max) {
   if ((await redis.zScore(key, member)) !== null) return member;
   return (await redis.zCard(key)) < max ? member : 'Other';
@@ -72,11 +102,15 @@ async function recordView(req, { path, ref, utm, vid, member }) {
   const keys = [k('n'), k('uv'), k('pages'), k('products'), k('countries'), k('sources'), k('devices')];
   // One short-lived flag per visitor per day, at most CAP.newVisitors a day; past that, views still count.
   const newSoFar = Number(await redis.hGet(k('n'), 'new_visitors')) || 0;
-  const newToday = newSoFar < CAP.newVisitors
+  const firstSeen = newSoFar < CAP.newVisitors
     && await redis.set(`tv:seen:${d}:${visitor}`, '1', { NX: true, EX: 2 * 24 * 3600 });
+  const newToday = firstSeen && await ipAllowsNewVisitor(req, d);
   const rawSource = sourceOf(ref, utm);
-  const source = rawSource && rawSource !== 'Direct' ? await capped(k('sources'), rawSource, CAP.sources) : rawSource;
-  const productId = pg.productId ? await capped(k('products'), pg.productId, CAP.products) : null;
+  // Well-known sources always count; any other website only when it brings a new visitor.
+  const knownSource = KNOWN_SOURCES.has(rawSource);
+  const source = !rawSource || rawSource === 'Direct' || knownSource ? rawSource
+    : newToday ? await capped(k('sources'), rawSource, CAP.sources) : null;
+  const productId = pg.productId && await isRealProduct(pg.productId) ? await capped(k('products'), pg.productId, CAP.products) : null;
   const country = newToday ? await capped(k('countries'), countryOf(req) || '??', CAP.countries) : null;
 
   const m = redis.multi()
