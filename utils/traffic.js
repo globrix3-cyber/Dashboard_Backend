@@ -37,26 +37,47 @@ function sourceOf(ref, utm) {
 }
 
 // Normalise a page address: no query string, product ids collapsed, trailing slash dropped.
+// Only the site's real page types are kept, so made-up addresses can't grow the stored data.
+const KNOWN_PAGES = new Set(['/', '/products', '/categories', '/about', '/contact', '/blog', '/policies', '/careers',
+  '/buyer-dashboard', '/supplier-dashboard', '/edit-profile']);
 function pageOf(path) {
   const p = String(path || '').split(/[?#]/)[0].slice(0, 200).replace(/\/+$/, '') || '/';
   if (!p.startsWith('/')) return null;
+  if (/^\/(admin-dashboard|api)(\/|$)/.test(p)) return null;
   const m = p.match(/^\/products\/([0-9a-f-]{36})$/i);
-  return m ? { page: '/products/:id', productId: UUID_RE.test(m[1]) ? m[1].toLowerCase() : null } : { page: p, productId: null };
+  if (m) return { page: '/products/:id', productId: UUID_RE.test(m[1]) ? m[1].toLowerCase() : null };
+  if (KNOWN_PAGES.has(p)) return { page: p, productId: null };
+  if (/^\/blog\/[^/]+$/.test(p)) return { page: '/blog/:post', productId: null };
+  if (/^\/(buyer|supplier)-dashboard\//.test(p)) return { page: p.startsWith('/buyer') ? '/buyer-dashboard/*' : '/supplier-dashboard/*', productId: null };
+  return { page: 'Other', productId: null };
+}
+
+// Caps so nobody can flood the counter with endless distinct values (per India-time day).
+const CAP = { sources: 200, products: 2000, countries: 260, newVisitors: 50000 };
+async function capped(key, member, max) {
+  if ((await redis.zScore(key, member)) !== null) return member;
+  return (await redis.zCard(key)) < max ? member : 'Other';
 }
 
 async function recordView(req, { path, ref, utm, vid, member }) {
   const ua = String(req.get('user-agent') || '');
   if (!ua || BOT_RE.test(ua)) return false;
   const pg = pageOf(path);
-  if (!pg || /^\/(admin-dashboard|api)(\/|$)/.test(pg.page)) return false;
+  if (!pg) return false;
   const visitor = VID_RE.test(String(vid || '')) ? String(vid) : null;
   if (!visitor) return false;
 
   const d = dayKey();
   const k = (s) => `tv:${d}:${s}`;
   const keys = [k('n'), k('uv'), k('pages'), k('products'), k('countries'), k('sources'), k('devices')];
-  const newToday = await redis.set(`tv:seen:${d}:${visitor}`, '1', { NX: true, EX: 2 * 24 * 3600 });
-  const source = sourceOf(ref, utm);
+  // One short-lived flag per visitor per day, at most CAP.newVisitors a day; past that, views still count.
+  const newSoFar = Number(await redis.hGet(k('n'), 'new_visitors')) || 0;
+  const newToday = newSoFar < CAP.newVisitors
+    && await redis.set(`tv:seen:${d}:${visitor}`, '1', { NX: true, EX: 2 * 24 * 3600 });
+  const rawSource = sourceOf(ref, utm);
+  const source = rawSource && rawSource !== 'Direct' ? await capped(k('sources'), rawSource, CAP.sources) : rawSource;
+  const productId = pg.productId ? await capped(k('products'), pg.productId, CAP.products) : null;
+  const country = newToday ? await capped(k('countries'), countryOf(req) || '??', CAP.countries) : null;
 
   const m = redis.multi()
     .set('tv:since', d, { NX: true })
@@ -64,9 +85,10 @@ async function recordView(req, { path, ref, utm, vid, member }) {
     .pfAdd(k('uv'), visitor)
     .zIncrBy(k('pages'), 1, pg.page);
   if (member) m.hIncrBy(k('n'), 'member_views', 1);
-  if (pg.productId) m.zIncrBy(k('products'), 1, pg.productId);
+  if (productId && productId !== 'Other') m.zIncrBy(k('products'), 1, productId);
   if (newToday) {
-    m.zIncrBy(k('countries'), 1, countryOf(req) || '??')
+    m.hIncrBy(k('n'), 'new_visitors', 1)
+      .zIncrBy(k('countries'), 1, country)
       .zIncrBy(k('sources'), 1, source || 'Direct')
       .zIncrBy(k('devices'), 1, deviceKind(ua));
   } else if (source && source !== 'Direct') {
@@ -83,7 +105,7 @@ const lastDays = (n) => Array.from({ length: n }, (_, i) => dayKey(new Date(Date
 async function sumZ(days, name, top = 10) {
   const totals = new Map();
   for (const d of days) {
-    const rows = await redis.zRangeWithScores(`tv:${d}:${name}`, 0, -1);
+    const rows = await redis.zRangeWithScores(`tv:${d}:${name}`, 0, 199, { REV: true }); // top 200 per day
     rows.forEach(({ value, score }) => totals.set(value, (totals.get(value) || 0) + score));
   }
   return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, top).map(([key, count]) => ({ key, count }));
