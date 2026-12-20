@@ -101,9 +101,11 @@ async function recordView(req, { path, ref, utm, vid, member }) {
   const k = (s) => `tv:${d}:${s}`;
   const keys = [k('n'), k('uv'), k('pages'), k('products'), k('countries'), k('sources'), k('devices')];
   // One short-lived flag per visitor per day, at most CAP.newVisitors a day; past that, views still count.
-  const newSoFar = Number(await redis.hGet(k('n'), 'new_visitors')) || 0;
-  const firstSeen = newSoFar < CAP.newVisitors
+  // Every flag written counts toward the daily cap (seen_flags), whether or not the visitor is then accepted.
+  const flagsSoFar = Number(await redis.hGet(k('n'), 'seen_flags')) || 0;
+  const firstSeen = flagsSoFar < CAP.newVisitors
     && await redis.set(`tv:seen:${d}:${visitor}`, '1', { NX: true, EX: 2 * 24 * 3600 });
+  if (firstSeen) await redis.hIncrBy(k('n'), 'seen_flags', 1);
   const newToday = firstSeen && await ipAllowsNewVisitor(req, d);
   const rawSource = sourceOf(ref, utm);
   // Well-known sources always count; any other website only when it brings a new visitor.
