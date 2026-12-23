@@ -90,7 +90,15 @@ router.get('/', optionalAuth, async (req, res, next) => {
       role:   req.user?.role,
       limit:  requested > 0 ? Math.min(requested, 100) : null,
     });
-    res.json({ message: 'Products fetched', data: products || [] });
+    // Lists only need the name, facts and cover photo. The full description and every photo come
+    // with ?full=1 (or from GET /:id): this keeps the list about a fifth of the size.
+    const full = req.query.full === '1';
+    const data = (products || []).map(p => (full ? p : {
+      ...p,
+      description: undefined,
+      images: Array.isArray(p.images) ? p.images.slice(0, 1).map(({ image_url, alt_text, sort_order }) => ({ image_url, alt_text, sort_order })) : p.images,
+    }));
+    res.json({ message: 'Products fetched', data });
   } catch (err) { 
     next(err); 
   }
